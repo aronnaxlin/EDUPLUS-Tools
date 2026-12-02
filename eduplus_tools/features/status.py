@@ -5,11 +5,11 @@ import urllib.error
 import urllib.parse
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Literal
 
 from ..core.client import EduplusClient
-from ..core.times import CHINA_TZ, parse_iso
+from ..core.times import CHINA_TZ, LATE_SUBMISSION_WINDOW, parse_iso
 from .homework import is_submitted_sub_status
 
 
@@ -150,6 +150,7 @@ def normalize_homework(item: dict[str, Any], course: Course, base_url: str) -> T
             "homework_id": homework.get("id"),
             "sub_status": homework.get("subStatus"),
             "submit_task": item.get("submitTask"),
+            "delay_submit_extended_time": item.get("delaySubmitExtendedTime"),
             "status": homework.get("status"),
         },
     )
@@ -242,7 +243,91 @@ def course_to_api(course: Course, now: datetime) -> dict[str, Any]:
     }
 
 
+def late_deadline(task: Task) -> datetime | None:
+    """When late submission closes; None when it is not allowed or has no limit."""
+    due_at = parse_iso(task.due_at)
+    # Milliseconds after the due date; EDUPLUS uses 0 for "no limit".
+    extension = to_number(task.upstream.get("delay_submit_extended_time"))
+    if not task.late_submission_allowed or due_at is None or not extension:
+        return None
+    return due_at + timedelta(milliseconds=extension)
+
+
+def late_submission_open(task: Task, now: datetime) -> bool | None:
+    """Same rule as the EDUPLUS answer page: allowed, and the extension (if limited) has not run out."""
+    deadline = late_deadline(task)
+    return task.late_submission_allowed if deadline is None else now < deadline
+
+
+def task_is_late_submittable(task: Task, now: datetime) -> bool:
+    """Overdue, but still accepting late submissions and recent enough to act on."""
+    due_at = parse_iso(task.due_at)
+    return (
+        task_is_overdue(task, now)
+        and late_submission_open(task, now) is True
+        and due_at is not None
+        and due_at > now - LATE_SUBMISSION_WINDOW
+    )
+
+
+def summarize_hidden_ended_tasks(tasks: Iterable[Task], courses: Iterable[Course], now: datetime) -> dict[str, Any]:
+    """Count the unsubmitted tasks among `tasks` whose course's end_at has passed.
+
+    Only `upcoming_count` and `late_submittable_count` call for action. Courses copied from an
+    earlier year can carry a long-gone end_at, so a due date after the course end means nothing.
+    """
+    ended_courses = {course.id: course for course in courses if not course_is_active(course, now)}
+    per_course: dict[str, dict[str, Any]] = {}
+    for task in tasks:
+        course = ended_courses.get(task.course_id)
+        if course is None or task.state != "not_submitted":
+            continue
+        entry = per_course.setdefault(
+            course.id,
+            {
+                "id": course.id,
+                "name": course.name,
+                "end_at": course.end_at,
+                "not_submitted_count": 0,
+                "upcoming_count": 0,
+                "late_submittable_count": 0,
+            },
+        )
+        due_at = parse_iso(task.due_at)
+        entry["not_submitted_count"] += 1
+        entry["upcoming_count"] += due_at is not None and due_at > now
+        entry["late_submittable_count"] += task_is_late_submittable(task, now)
+
+    affected = sorted(
+        per_course.values(),
+        key=lambda item: (-item["upcoming_count"], -item["late_submittable_count"], -item["not_submitted_count"], item["id"]),
+    )
+    return {
+        "ended_course_count": len(affected),
+        "not_submitted_count": sum(item["not_submitted_count"] for item in affected),
+        "upcoming_count": sum(item["upcoming_count"] for item in affected),
+        "late_submittable_count": sum(item["late_submittable_count"] for item in affected),
+        "courses": affected,
+    }
+
+
+def filter_tasks_with_hidden(
+    tasks: Iterable[Task],
+    courses: Collection[Course],
+    now: datetime,
+    *,
+    active_courses_only: bool = True,
+    **filters: Any,
+) -> tuple[list[Task], dict[str, Any]]:
+    """`filter_tasks`, plus a summary of the matching tasks hidden only because their course ended."""
+    matched = filter_tasks(tasks, courses, now, active_courses_only=False, **filters)
+    if not active_courses_only:
+        return matched, summarize_hidden_ended_tasks([], courses, now)
+    return filter_tasks(matched, courses, now), summarize_hidden_ended_tasks(matched, courses, now)
+
+
 def task_to_api(task: Task, now: datetime) -> dict[str, Any]:
+    late_due_at = late_deadline(task)
     return {
         "id": task.id,
         "type": task.type,
@@ -253,7 +338,8 @@ def task_to_api(task: Task, now: datetime) -> dict[str, Any]:
         "published_at": task.published_at,
         "first_seen_at": task.first_seen_at,
         "overdue": task_is_overdue(task, now),
-        "late_submission_allowed": task.late_submission_allowed,
+        "late_submission_allowed": late_submission_open(task, now),
+        "late_due_at": late_due_at.isoformat(timespec="seconds") if late_due_at else None,
         "score": task.score,
         "total_score": task.total_score,
         "deliverables": list(task.deliverables),

@@ -113,20 +113,31 @@ class StatusStore:
             params.append(limit)
             rows = self._conn.execute(sql, params).fetchall()
 
-        items = [
-            {
-                "id": str(seq),
-                "type": event_type,
-                "occurred_at": occurred_at,
-                "scan_id": scan_id,
-                "task": json.loads(task) if task else None,
-                "changes": json.loads(changes),
-            }
-            for seq, event_type, occurred_at, scan_id, task, changes in rows
-        ]
+        items = [self._event_to_api(row) for row in rows]
         if items:
             return items, items[-1]["id"]
         return items, str(after) if after is not None else None
+
+    def recent_events(self, limit: int) -> tuple[list[dict[str, Any]], str | None]:
+        """The latest `limit` events, oldest first, with the cursor that follows them."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT seq, type, occurred_at, scan_id, task, changes FROM events ORDER BY seq DESC LIMIT ?", (limit,)
+            ).fetchall()
+        items = [self._event_to_api(row) for row in reversed(rows)]
+        return items, items[-1]["id"] if items else None
+
+    @staticmethod
+    def _event_to_api(row: tuple[Any, ...]) -> dict[str, Any]:
+        seq, event_type, occurred_at, scan_id, task, changes = row
+        return {
+            "id": str(seq),
+            "type": event_type,
+            "occurred_at": occurred_at,
+            "scan_id": scan_id,
+            "task": json.loads(task) if task else None,
+            "changes": json.loads(changes),
+        }
 
     def _get_meta(self, key: str) -> Any:
         row = self._conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()

@@ -99,7 +99,12 @@ def test_tasks_filters_and_order(api) -> None:
     assert ids(call(base, "/api/v1/tasks?state=not_submitted&type=homework")[1]) == ["homework:late", "homework:due-soon"]
     assert ids(call(base, "/api/v1/tasks?overdue=true")[1]) == ["homework:late"]
     assert ids(call(base, "/api/v1/tasks?due_before=2026-10-16T00:00:00%2B08:00&due_after=2026-10-15T00:00:00+08:00")[1]) == ["homework:due-soon"]
-    assert "homework:old-course" in ids(call(base, "/api/v1/tasks?active_courses_only=false")[1])
+    assert body["hidden_ended_tasks"]["ended_course_count"] == 1
+    assert body["hidden_ended_tasks"]["upcoming_count"] == 1
+    assert body["hidden_ended_tasks"]["courses"][0]["id"] == "old"
+    all_body = call(base, "/api/v1/tasks?active_courses_only=false")[1]
+    assert "homework:old-course" in ids(all_body)
+    assert all_body["hidden_ended_tasks"]["not_submitted_count"] == 0
     assert ids(call(base, "/api/v1/tasks?course_id=old&active_courses_only=false")[1]) == ["homework:old-course"]
 
 
@@ -120,8 +125,12 @@ def test_task_detail_and_courses(api) -> None:
     assert body["course"] == {"id": "c1", "name": "课程c1"}
     assert call(base, "/api/v1/tasks/homework:missing")[0] == 404
 
-    assert ids(call(base, "/api/v1/courses")[1]) == ["c1"]
-    assert ids(call(base, "/api/v1/courses?active=false")[1]) == ["c1", "old"]
+    courses_active = call(base, "/api/v1/courses")[1]
+    assert ids(courses_active) == ["c1"]
+    assert courses_active["hidden_ended_count"] == 1
+    courses_all = call(base, "/api/v1/courses?active=false")[1]
+    assert ids(courses_all) == ["c1", "old"]
+    assert courses_all["hidden_ended_count"] == 0
 
 
 def test_scan_and_events_flow(api) -> None:
@@ -145,6 +154,12 @@ def test_scan_and_events_flow(api) -> None:
 
     status, latest, _ = call(base, "/api/v1/scans/latest")
     assert status == 200 and latest["status"] == "succeeded"
+
+    upstream.courses = [course("c1", end="2027-03-01T23:59:59"), course("old", end="2026-01-31T23:59:59")]
+    monitor.scan_now()
+    status, course_events, _ = call(base, "/api/v1/events?type=course.end_changed")
+    assert status == 200
+    assert [item["type"] for item in course_events["items"]] == ["course.end_changed"]
 
 
 def test_session_endpoint(api) -> None:

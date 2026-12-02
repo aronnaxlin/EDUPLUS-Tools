@@ -181,6 +181,8 @@ def test_asgi_app_serves_mcp_over_http_with_allowed_tunnel_host_and_token(monkey
         assert structured["enabled"] is True
         assert structured["task_count"] == 1
         assert structured["tasks"][0]["id"] == "homework:t1"
+        assert structured["all_courses"] is False
+        assert structured["hidden_ended_tasks"]["ended_course_count"] == 0
 
     # When EDUPLUS_MCP_TOKEN is configured, /mcp enforces Bearer auth.
     secured_cfg = server.WebServerConfig(**{**cfg.__dict__, "mcp_token": "mcp-secret", "mcp_allow_no_auth": False})
@@ -309,6 +311,7 @@ async def test_mcp_tools_end_to_end_courseware_homework_and_downloads(monkeypatc
     courses_res = await call_data("list_courses", {})
     assert courses_res["count"] == 1
     assert courses_res["items"][0]["id"] == "c1"
+    assert courses_res["hidden_ended_count"] == 0
 
     # 3. list_courseware with keyword filter returns signed_url without downloading
     cw_res = await call_data("list_courseware", {"course_id": "c1", "keyword": "分页"})
@@ -438,3 +441,58 @@ def test_cli_ppt_json_and_session(monkeypatch, tmp_path, capsys) -> None:
     captured = capsys.readouterr()
     body = json.loads(captured.out)
     assert body["ppt"]["items"][0]["signed_url"] == "https://cdn.example/ch1.pptx"
+
+
+@pytest.mark.anyio
+async def test_mcp_surfaces_hidden_ended_course_tasks_and_monitor_all_courses(monkeypatch, tmp_path) -> None:
+    config_path = tmp_path / "config.json"
+    config_path.write_text(json.dumps({"session": "secret"}), encoding="utf-8")
+
+    ended = course("ended", end="2026-10-14T23:59:59")
+    active = course("active", end="2026-12-31T23:59:59")
+    pending = task("homework:pending", course_id="ended", due_at="2026-10-16T23:59:59+08:00")
+    upstream = FakeUpstream(courses=[active, ended], tasks=[pending, task("homework:ok", course_id="active")])
+    monitor = StatusMonitor(StatusStore(":memory:"), upstream, clock=FakeClock())
+    monitor.scan_now()
+
+    def fake_api_json(self, path: str, referer: str | None = None):
+        if path == "/api/portal/users/basic_info":
+            return {"code": 2000000, "data": {"userid": "u1"}}
+        if path == "/api/course/athena/courses/study?types=Theory%2CTrain":
+            return {
+                "code": 2000000,
+                "data": [
+                    {"id": "active", "name": "在修课"},
+                    {"id": "ended", "name": "早结课", "endTime": 1792079999000},
+                ],
+            }
+        if path == "/api/course/homeworks/published/student?courseId=active":
+            return {"code": 2000000, "data": [homework_item(publish_id="ok")]}
+        if path == "/api/course/homeworks/published/student?courseId=ended":
+            return {"code": 2000000, "data": [homework_item(publish_id="pending", end="2026-10-16T23:59:59")]}
+        if path.startswith("/api/course/course_teach_class"):
+            return {"code": 2000000, "data": {"rows": []}}
+        raise AssertionError(f"Unexpected path: {path}")
+
+    monkeypatch.setattr(EduplusClient, "api_json", fake_api_json)
+    mcp = create_mcp_server(config_file=config_path, downloads_root=tmp_path / "downloads", monitor=monitor)
+
+    async def call_data(name: str, arguments: dict) -> dict:
+        res = await mcp.call_tool(name, arguments)
+        return res.structured_content if getattr(res, "structured_content", None) is not None else json.loads(res.content[0].text)
+
+    mon_default = await call_data("get_status_monitor", {"include_tasks": True})
+    assert [t["id"] for t in mon_default["tasks"]] == ["homework:ok"]
+    assert mon_default["hidden_ended_tasks"]["not_submitted_count"] == 1
+    assert mon_default["hidden_ended_tasks"]["courses"][0]["id"] == "ended"
+
+    mon_all = await call_data("get_status_monitor", {"include_tasks": True, "all_courses": True})
+    assert {t["id"] for t in mon_all["tasks"]} == {"homework:ok", "homework:pending"}
+    assert mon_all["hidden_ended_tasks"]["not_submitted_count"] == 0
+
+    courses_default = await call_data("list_courses", {})
+    assert courses_default["hidden_ended_count"] == 1
+    assert "all_courses=true" in courses_default["note"]
+
+    tasks_default = await call_data("list_tasks", {})
+    assert tasks_default["hidden_ended_tasks"]["not_submitted_count"] == 1

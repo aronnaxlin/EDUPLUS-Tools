@@ -10,6 +10,7 @@ from datetime import datetime
 from typing import Any, Protocol
 
 from ..core.client import EduplusClient
+from ..core.times import parse_iso
 from ..features.status import (
     CHINA_TZ,
     FetchResult,
@@ -20,7 +21,7 @@ from ..features.status import (
     check_session,
     fetch_status,
 )
-from .diff import EventDraft, diff_tasks
+from .diff import EventDraft, diff_courses, diff_tasks
 from .store import Snapshot, StatusStore
 
 
@@ -180,9 +181,20 @@ class StatusMonitor:
                 failures=[asdict(failure) for failure in failures],
             )
 
-        scan.update(finished_at=self._iso_now(), event_count=len(events))
+        finished_at = self._iso_now()
         if snapshot is not None:
-            snapshot.scanned_at = scan["finished_at"]
+            snapshot.scanned_at = finished_at
+            if previous is not None:
+                # Judge each snapshot at its own scanned_at, so an end_at passing mid-scan is not missed.
+                events.extend(
+                    diff_courses(
+                        previous.courses,
+                        snapshot.courses,
+                        previous_at=parse_iso(previous.scanned_at),
+                        current_at=parse_iso(finished_at),
+                    )
+                )
+        scan.update(finished_at=finished_at, event_count=len(events))
         with self._lock:
             self._store.commit_scan(scan, events, snapshot=snapshot, session_valid=session_valid)
             if snapshot is not None:

@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
-from ..features.status import Task
+from ..features.status import Course, Task, course_is_active
 
 
 @dataclass
@@ -50,4 +52,77 @@ def diff_tasks(previous: dict[str, Task] | None, current: dict[str, Task]) -> li
     for task_id, old in previous.items():
         if task_id not in current:
             events.append(EventDraft(type="task.removed", task=old))
+    return events
+
+
+def diff_courses(
+    previous: Iterable[Course],
+    current: Iterable[Course],
+    *,
+    previous_at: datetime,
+    current_at: datetime,
+) -> list[EventDraft]:
+    """Compare course lists across scans to record additions, removals, end_at edits, and active flips."""
+    prev_by_id = {course.id: course for course in previous}
+    curr_list = list(current)
+    curr_by_id = {course.id: course for course in curr_list}
+    events: list[EventDraft] = []
+
+    for course in curr_list:
+        old = prev_by_id.get(course.id)
+        if old is None:
+            events.append(
+                EventDraft(
+                    type="course.added",
+                    task=None,
+                    changes={
+                        "course_id": change(None, course.id),
+                        "course_name": change(None, course.name),
+                        "end_at": change(None, course.end_at),
+                    },
+                )
+            )
+            continue
+        if old.end_at != course.end_at:
+            events.append(
+                EventDraft(
+                    type="course.end_changed",
+                    task=None,
+                    changes={
+                        "course_id": change(course.id, course.id),
+                        "course_name": change(course.name, course.name),
+                        "end_at": change(old.end_at, course.end_at),
+                    },
+                )
+            )
+        was_active = course_is_active(old, previous_at)
+        is_active = course_is_active(course, current_at)
+        if was_active != is_active:
+            events.append(
+                EventDraft(
+                    type="course.active_changed",
+                    task=None,
+                    changes={
+                        "course_id": change(course.id, course.id),
+                        "course_name": change(course.name, course.name),
+                        "active": change(was_active, is_active),
+                        "end_at": change(old.end_at, course.end_at),
+                    },
+                )
+            )
+
+    for old in prev_by_id.values():
+        if old.id not in curr_by_id:
+            events.append(
+                EventDraft(
+                    type="course.removed",
+                    task=None,
+                    changes={
+                        "course_id": change(old.id, None),
+                        "course_name": change(old.name, None),
+                        "end_at": change(old.end_at, None),
+                    },
+                )
+            )
+
     return events

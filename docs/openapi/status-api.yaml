@@ -384,6 +384,9 @@ components:
           type: string
           format: date-time
           description: 数据来自哪一次扫描。
+        hidden_ended_count:
+          type: integer
+          description: 因 `active=true` 被隐藏的已结课课程数量。
 
     CourseRef:
       type: object
@@ -439,7 +442,13 @@ components:
           description: "`state` 为 `not_submitted` 且 `due_at` 早于当前时间。"
         late_submission_allowed:
           type: [boolean, "null"]
-          description: 作业取 `delaySubmit == 1`。实验暂未确认对应字段，为 `null`。
+          description: |
+            现在是否仍接受逾期提交：作业要求 `delaySubmit == 1`，且未超过 `late_due_at`。
+            延时时长用完后变为 `false`。实验暂未确认对应字段，为 `null`。
+        late_due_at:
+          type: [string, "null"]
+          format: date-time
+          description: 补交截止时间，即 `due_at` 加上游 `delaySubmitExtendedTime`（毫秒）。不允许补交或补交不限时为 `null`。
         score:
           type: [number, "null"]
         total_score:
@@ -464,6 +473,49 @@ components:
               submit_task: 0
               homework_id: "60c076aee09d46c89881622052f2d470"
 
+    HiddenEndedCourse:
+      type: object
+      required: [id, name, not_submitted_count, upcoming_count, late_submittable_count]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        end_at:
+          type: [string, "null"]
+          format: date-time
+        not_submitted_count:
+          type: integer
+        upcoming_count:
+          type: integer
+          description: 还没到截止时间的任务数。
+        late_submittable_count:
+          type: integer
+          description: 已逾期但允许补交、且截止时间在最近 30 天内的任务数。
+
+    HiddenEndedTasksSummary:
+      type: object
+      description: |
+        符合其他筛选条件、只因课程已结课而被 `active_courses_only=true` 隐藏的未提交任务。
+        `active_courses_only=false` 时各项计数为 0。
+      required: [ended_course_count, not_submitted_count, upcoming_count, late_submittable_count, courses]
+      properties:
+        ended_course_count:
+          type: integer
+          description: 含有这类任务的已结课课程数，等于 `courses` 的长度。
+        not_submitted_count:
+          type: integer
+        upcoming_count:
+          type: integer
+          description: 还没到截止时间的任务数。
+        late_submittable_count:
+          type: integer
+          description: 已逾期但允许补交、且截止时间在最近 30 天内的任务数。
+        courses:
+          type: array
+          items:
+            $ref: "#/components/schemas/HiddenEndedCourse"
+
     TaskList:
       type: object
       required: [items, scanned_at, partial_failures]
@@ -475,6 +527,8 @@ components:
         scanned_at:
           type: string
           format: date-time
+        hidden_ended_tasks:
+          $ref: "#/components/schemas/HiddenEndedTasksSummary"
         partial_failures:
           type: array
           description: 扫描时个别课程抓取失败的记录。失败课程的任务保留上一次成功扫描的结果。
@@ -531,6 +585,10 @@ components:
         - `task.withdrawn`：从 `submitted` 退回 `not_submitted`（网页上的"撤回作业"）。
         - `task.due_changed`：截止时间被修改。
         - `task.removed`：任务从上游消失。
+        - `course.added`：新课程进入课程列表。
+        - `course.removed`：课程从上游课程列表消失。
+        - `course.end_changed`：课程的 `end_at` 被修改。
+        - `course.active_changed`：课程在修状态（基于 `end_at`）发生变化。
         - `session.expired`：扫描时发现 EDUPLUS 登录态失效。
         - `session.restored`：登录态恢复。
       enum:
@@ -540,6 +598,10 @@ components:
         - task.withdrawn
         - task.due_changed
         - task.removed
+        - course.added
+        - course.removed
+        - course.end_changed
+        - course.active_changed
         - session.expired
         - session.restored
 
@@ -562,16 +624,28 @@ components:
           oneOf:
             - $ref: "#/components/schemas/Task"
             - type: "null"
-          description: 变化后的任务。`task.removed` 时为消失前的最后状态，`session.*` 事件为 `null`。
+          description: 变化后的任务。`task.removed` 时为消失前的最后状态，`course.*` 和 `session.*` 事件为 `null`。
         changes:
           type: object
-          description: 发生变化的字段，键为 `Task` 的字段名。
+          description: |
+            发生变化的字段。`task.*` 事件的键为 `Task` 的字段名。
+            `course.*` 事件固定带有 `course_id`、`course_name` 和 `end_at`（未变化时 `from` 与 `to` 相同），
+            `course.active_changed` 另有 `active`；`course.added` 的 `from` 和 `course.removed` 的 `to` 均为 `null`。
           additionalProperties:
             $ref: "#/components/schemas/FieldChange"
           examples:
             - state:
                 from: not_submitted
                 to: submitted
+            - course_id:
+                from: "c1"
+                to: "c1"
+              course_name:
+                from: 操作系统
+                to: 操作系统
+              end_at:
+                from: "2026-11-28T23:59:59+08:00"
+                to: "2027-03-01T23:59:59+08:00"
 
     FieldChange:
       type: object

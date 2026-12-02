@@ -30,6 +30,8 @@ class FakeStatus:
     def __init__(self) -> None:
         self.event_log: list[dict[str, Any]] = []
         self.task_items: list[dict[str, Any]] = []
+        self.ended_task_ids: set[str] = set()
+        self.task_queries: list[dict[str, Any]] = []
         self.expire_next = False
         self.session_valid = True
 
@@ -47,10 +49,14 @@ class FakeStatus:
         return {"items": items, "next_cursor": items[-1]["id"] if items else after}
 
     def tasks(self, **params: Any) -> dict[str, Any]:
+        self.task_queries.append(dict(params))
+        active_courses_only = params.get("active_courses_only", True)
         due_after = parse_iso(params.get("due_after"))
         due_before = parse_iso(params.get("due_before"))
         items = []
         for task in self.task_items:
+            if active_courses_only and task["id"] in self.ended_task_ids:
+                continue
             due = parse_iso(task["due_at"])
             if params.get("state") and task["state"] != params["state"]:
                 continue

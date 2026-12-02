@@ -22,7 +22,7 @@ from ..features.status import (
     course_to_api,
     fetch_courses,
     fetch_status,
-    filter_tasks,
+    filter_tasks_with_hidden,
     task_is_overdue,
     task_to_api,
 )
@@ -166,9 +166,19 @@ def run_status_command(args: argparse.Namespace) -> int:
     now = datetime.now(CHINA_TZ)
     try:
         if args.command == "courses":
-            courses = [course for course in fetch_courses(client) if args.all_courses or course_is_active(course, now)]
+            all_fetched = fetch_courses(client)
+            courses = [course for course in all_fetched if args.all_courses or course_is_active(course, now)]
             if args.json:
-                print(json.dumps({"items": [course_to_api(course, now) for course in courses]}, ensure_ascii=False, indent=2))
+                print(
+                    json.dumps(
+                        {
+                            "items": [course_to_api(course, now) for course in courses],
+                            "hidden_ended_count": 0 if args.all_courses else len(all_fetched) - len(courses),
+                        },
+                        ensure_ascii=False,
+                        indent=2,
+                    )
+                )
             else:
                 for course in courses:
                     ended = "" if course_is_active(course, now) else "  (已结课)"
@@ -183,7 +193,7 @@ def run_status_command(args: argparse.Namespace) -> int:
         print(f"请求 EDUPLUS 失败：{exc}", file=sys.stderr)
         return 1
 
-    tasks = filter_tasks(
+    tasks, hidden_ended = filter_tasks_with_hidden(
         result.tasks,
         result.courses,
         now,
@@ -199,6 +209,7 @@ def run_status_command(args: argparse.Namespace) -> int:
         payload = {
             "fetched_at": now.isoformat(timespec="seconds"),
             "items": [task_to_api(task, now) for task in tasks],
+            "hidden_ended_tasks": hidden_ended,
             "partial_failures": [asdict(failure) for failure in result.failures],
         }
         print(json.dumps(payload, ensure_ascii=False, indent=2))
@@ -208,6 +219,14 @@ def run_status_command(args: argparse.Namespace) -> int:
         for task in tasks:
             state = "已逾期" if task_is_overdue(task, now) else STATE_LABELS[task.state]
             print(f"[{state}] {format_due(task.due_at)} · {TYPE_LABELS[task.type]} · {task.course_name} · {task.title}")
+        queried = next((course for course in result.courses if course.id == args.course_id), None)
+        if not args.all_courses and queried and not course_is_active(queried, now):
+            print(f"提示：{queried.name} 已结课，它的任务默认不显示，可用 --all-courses 查看。")
+        elif hidden_ended["upcoming_count"] or hidden_ended["late_submittable_count"]:
+            print(
+                f"提示：已结课课程中还有 {hidden_ended['upcoming_count']} 项未到期、"
+                f"{hidden_ended['late_submittable_count']} 项已逾期但可补交的任务没有提交，可用 --all-courses 查看。"
+            )
     for failure in result.failures:
         print(f"警告：课程 {failure.course_id} 的{TYPE_LABELS[failure.type]}没抓到：{failure.error}", file=sys.stderr)
     return 0

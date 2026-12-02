@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Protocol
 
-from ..core.times import CHINA_TZ, parse_iso
+from ..core.times import CHINA_TZ, LATE_SUBMISSION_WINDOW, parse_iso
 from .clients import CursorExpiredError, StatusApiError, TelegramError
 from .messages import format_event, format_reminder, format_status, format_todo
 
@@ -146,6 +146,7 @@ class NotifierBot:
             state="not_submitted",
             due_after=now.isoformat(timespec="seconds"),
             due_before=horizon.isoformat(timespec="seconds"),
+            active_courses_only=False,
         )
         for task in body["items"]:
             due = parse_iso(task["due_at"])
@@ -194,8 +195,8 @@ class NotifierBot:
         if command in {"/start", "/help"}:
             reply = HELP_TEXT
         elif command == "/todo":
-            body = self.status.tasks(state="not_submitted")
-            reply = format_todo(body["items"], self.clock())
+            now = self.clock()
+            reply = format_todo(self._todo_tasks(now), now)
         elif command == "/status":
             reply = format_status(self.status.session(), self.status.latest_scan(), self.clock())
         elif command == "/scan":
@@ -204,6 +205,21 @@ class NotifierBot:
         else:
             reply = "不认识这个命令。\n" + HELP_TEXT
         self._send(reply)
+
+    def _todo_tasks(self, now: datetime) -> list[dict[str, Any]]:
+        """Active-course todos, plus tasks of ended courses that are upcoming or can still be handed in late."""
+        active_items = self.status.tasks(state="not_submitted")["items"]
+        recent_items = self.status.tasks(
+            state="not_submitted",
+            due_after=(now - LATE_SUBMISSION_WINDOW).isoformat(timespec="seconds"),
+            active_courses_only=False,
+        )["items"]
+        open_items = [item for item in recent_items if not item["overdue"] or item.get("late_submission_allowed")]
+        merged: dict[str, dict[str, Any]] = {}
+        for item in (*active_items, *open_items):
+            merged.setdefault(item["id"], item)
+        far_future = datetime.max.replace(tzinfo=CHINA_TZ)
+        return sorted(merged.values(), key=lambda item: (parse_iso(item.get("due_at")) or far_future, item["id"]))
 
     def _skip_to_latest_event(self) -> None:
         cursor = None
