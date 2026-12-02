@@ -98,10 +98,9 @@ def test_tasks_json_filters_and_order(status_cli, capsys, options, expected) -> 
     assert body["fetched_at"] == "2026-10-15T12:00:00+08:00"
     assert body["partial_failures"] == []
     assert [item["id"] for item in body["items"]] == expected
-    if "--all-courses" in options:
-        assert body["hidden_ended_tasks"]["not_submitted_count"] == 0
-    else:
-        assert body["hidden_ended_tasks"]["upcoming_count"] == 1
+    # The ended course holds one upcoming homework; it counts only when the other filters would match it.
+    hidden = options in ([], ["--type", "homework", "--type", "experiment"], ["--due-within", "1"], ["--due-within", "1.5"], ["--course-id", "old"])
+    assert body["hidden_ended_tasks"]["upcoming_count"] == int(hidden)
     assert "test-session" not in captured.out
 
 
@@ -167,3 +166,23 @@ def test_due_within_rejects_invalid_hours_before_fetching(status_cli, capsys, ho
     assert captured.out == ""
     assert "--due-within" in captured.err
     cli.fetch_status.assert_not_called()
+
+
+def test_tasks_text_hints_only_at_actionable_ended_course_tasks(status_cli, capsys) -> None:
+    invoke, upstream = status_cli
+
+    def output(*options) -> str:
+        assert invoke("tasks", *options) == 0
+        return capsys.readouterr().out
+
+    assert "1 项未到期、0 项已逾期但可补交" in output()
+    assert "提示" not in output("--state", "graded")
+    assert "提示" not in output("--course-id", "c1")
+    assert "提示" not in output("--all-courses")
+    assert output("--course-id", "old") == (
+        "没有符合条件的作业或实验。\n提示：课程old 已结课，它的任务默认不显示，可用 --all-courses 查看。\n"
+    )
+
+    # An old task that can no longer be handed in must not nag on every call.
+    upstream.tasks = [task("experiment:stale", course_id="old", due_at="2026-05-14T23:59:59+08:00")]
+    assert output() == "没有符合条件的作业或实验。\n"

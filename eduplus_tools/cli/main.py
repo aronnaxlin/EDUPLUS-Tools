@@ -22,8 +22,7 @@ from ..features.status import (
     course_to_api,
     fetch_courses,
     fetch_status,
-    filter_tasks,
-    summarize_hidden_ended_tasks,
+    filter_tasks_with_hidden,
     task_is_overdue,
     task_to_api,
 )
@@ -194,7 +193,7 @@ def run_status_command(args: argparse.Namespace) -> int:
         print(f"请求 EDUPLUS 失败：{exc}", file=sys.stderr)
         return 1
 
-    tasks = filter_tasks(
+    tasks, hidden_ended = filter_tasks_with_hidden(
         result.tasks,
         result.courses,
         now,
@@ -205,12 +204,6 @@ def run_status_command(args: argparse.Namespace) -> int:
         overdue=True if args.overdue else None,
         due_after=now if args.due_within is not None else None,
         due_before=now + timedelta(hours=args.due_within) if args.due_within is not None else None,
-    )
-    hidden_ended = summarize_hidden_ended_tasks(
-        result.tasks,
-        result.courses,
-        now,
-        active_courses_only=not args.all_courses,
     )
     if args.json:
         payload = {
@@ -226,13 +219,13 @@ def run_status_command(args: argparse.Namespace) -> int:
         for task in tasks:
             state = "已逾期" if task_is_overdue(task, now) else STATE_LABELS[task.state]
             print(f"[{state}] {format_due(task.due_at)} · {TYPE_LABELS[task.type]} · {task.course_name} · {task.title}")
-        if not args.all_courses and not args.course_id and (
-            hidden_ended["upcoming_count"] > 0 or hidden_ended["due_after_course_end_count"] > 0
-        ):
+        queried = next((course for course in result.courses if course.id == args.course_id), None)
+        if not args.all_courses and queried and not course_is_active(queried, now):
+            print(f"提示：{queried.name} 已结课，它的任务默认不显示，可用 --all-courses 查看。")
+        elif hidden_ended["upcoming_count"] or hidden_ended["late_submittable_count"]:
             print(
-                f"提示：已结课课程中仍有 {hidden_ended['not_submitted_count']} 项未提交任务"
-                f"（其中 {hidden_ended['upcoming_count']} 项未到期、{hidden_ended['due_after_course_end_count']} 项截止时间晚于课程结束时间），"
-                "可用 --all-courses 查看。"
+                f"提示：已结课课程中还有 {hidden_ended['upcoming_count']} 项未到期、"
+                f"{hidden_ended['late_submittable_count']} 项已逾期但可补交的任务没有提交，可用 --all-courses 查看。"
             )
     for failure in result.failures:
         print(f"警告：课程 {failure.course_id} 的{TYPE_LABELS[failure.type]}没抓到：{failure.error}", file=sys.stderr)

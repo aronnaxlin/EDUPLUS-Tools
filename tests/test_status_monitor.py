@@ -196,3 +196,34 @@ def test_monitor_records_course_lifecycle_and_end_at_changes() -> None:
     events, _ = monitor.store.list_events(None, 200)
     assert events[-1]["type"] == "course.removed"
     assert events[-1]["changes"]["course_id"] == {"from": "c2", "to": None}
+
+
+def test_course_ending_while_a_scan_runs_is_recorded_once() -> None:
+    clock = FakeClock("2026-11-28T23:59:57")
+
+    class SlowUpstream(FakeUpstream):
+        def fetch(self, teach_class_cache):
+            clock.value += timedelta(seconds=5)
+            return super().fetch(teach_class_cache)
+
+    monitor = make_monitor(SlowUpstream(courses=[course("c1", end="2026-11-28T23:59:59")]), clock)
+    # Baseline just before the scan in which the course ends.
+    clock.value -= timedelta(seconds=600)
+    monitor.scan_now()
+    clock.value = FakeClock("2026-11-28T23:59:57").value
+    for _ in range(3):
+        monitor.scan_now()
+        clock.value += timedelta(seconds=600)
+    assert event_types(monitor) == ["course.active_changed"]
+
+
+def test_recent_events_returns_the_latest_in_order() -> None:
+    upstream = FakeUpstream()
+    monitor = make_monitor(upstream)
+    assert monitor.store.recent_events(2) == ([], None)
+    monitor.scan_now()
+    upstream.tasks = [task(f"homework:{index}") for index in range(5)]
+    monitor.scan_now()
+    items, cursor = monitor.store.recent_events(2)
+    assert [item["id"] for item in items] == ["4", "5"]
+    assert cursor == "5"

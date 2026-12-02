@@ -13,7 +13,7 @@ from eduplus_tools.notify.clients import CursorExpiredError, StatusApiClient, St
 from eduplus_tools.web import server
 from eduplus_tools.web.status_api import StatusApi
 
-from status_fixtures import FakeClock, FakeUpstream, task
+from status_fixtures import FakeClock, FakeUpstream, course, task
 
 
 def serve(handler: type[BaseHTTPRequestHandler]) -> tuple[ThreadingHTTPServer, str]:
@@ -48,6 +48,10 @@ def test_status_client_against_real_api(status_server) -> None:
     assert [event["type"] for event in page["items"]] == ["task.published"]
     assert client.events(after=page["next_cursor"])["items"] == []
     assert [item["id"] for item in client.tasks(state="not_submitted")["items"]] == ["homework:a", "homework:b"]
+    upstream.courses = [course(end="2026-10-01T23:59:59")]
+    monitor.scan_now()
+    assert client.tasks(state="not_submitted")["items"] == []
+    assert len(client.tasks(state="not_submitted", active_courses_only=False)["items"]) == 2
     assert client.session()["valid"] is True
     assert client.latest_scan()["status"] == "succeeded"
 

@@ -15,9 +15,8 @@ from ..features.status import (
     UpstreamError,
     course_is_active,
     course_to_api,
-    filter_tasks,
+    filter_tasks_with_hidden,
     parse_iso,
-    summarize_hidden_ended_tasks,
     task_to_api,
 )
 from ..monitor.service import StatusMonitor
@@ -201,7 +200,7 @@ class StatusApi:
 
         snapshot = self._require_snapshot()
         now = self._monitor.now()
-        selected = filter_tasks(
+        selected, hidden_ended = filter_tasks_with_hidden(
             snapshot.tasks.values(),
             snapshot.courses,
             now,
@@ -216,12 +215,7 @@ class StatusApi:
         return {
             "items": [task_to_api(task, now) for task in selected],
             "scanned_at": snapshot.scanned_at,
-            "hidden_ended_tasks": summarize_hidden_ended_tasks(
-                snapshot.tasks.values(),
-                snapshot.courses,
-                now,
-                active_courses_only=bool(active_only),
-            ),
+            "hidden_ended_tasks": hidden_ended,
             "partial_failures": [asdict(failure) for failure in snapshot.failures],
         }
 

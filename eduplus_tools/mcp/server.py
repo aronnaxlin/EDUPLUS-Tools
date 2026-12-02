@@ -39,8 +39,7 @@ from ..features.status import (
     course_to_api,
     fetch_courses,
     fetch_status,
-    filter_tasks,
-    summarize_hidden_ended_tasks,
+    filter_tasks_with_hidden,
     task_to_api,
 )
 from ..monitor.service import StatusMonitor
@@ -199,8 +198,9 @@ def create_mcp_server(
         instructions=(
             "Use list_courses first to discover course IDs when the user refers to a course by name "
             "(pass all_courses=true if a course might have an expired end_at). "
-            "Use list_tasks for deadlines and submission status, and always inspect hidden_ended_tasks or pass all_courses=true "
-            "if any course seems missing (a course with an expired end_at can still have active or late-submittable tasks). "
+            "Use list_tasks for deadlines and submission status. A course with an expired end_at can still have open tasks: "
+            "repeat with all_courses=true when hidden_ended_tasks reports upcoming_count or late_submittable_count above 0, "
+            "or when a course seems missing. "
             "Use list_courseware / download_courseware for slides and other courseware files, "
             "and fetch_homework to export and read homework Markdown directly."
         ),
@@ -348,8 +348,9 @@ def create_mcp_server(
     ) -> dict[str, Any]:
         """Query homework and experiment submission status and deadlines across EDUPLUS courses.
 
-        Set all_courses=true to include tasks from courses whose end_at has passed. When all_courses=false,
-        check hidden_ended_tasks in the response to verify whether any ended course still has unsubmitted tasks.
+        Set all_courses=true to include tasks from courses whose end_at has passed; this is required when
+        course_id names an ended course. Otherwise hidden_ended_tasks counts the unsubmitted tasks of ended
+        courses that match the same filters; only upcoming_count and late_submittable_count call for a second query.
         """
         if task_type is not None and task_type not in TASK_TYPES:
             raise ValueError(f"task_type must be one of {TASK_TYPES}")
@@ -362,7 +363,7 @@ def create_mcp_server(
             client = _load_client(require_course_id=False)
             now = datetime.now(CHINA_TZ)
             result = fetch_status(client)
-            selected = filter_tasks(
+            selected, hidden_ended = filter_tasks_with_hidden(
                 result.tasks,
                 result.courses,
                 now,
@@ -373,12 +374,6 @@ def create_mcp_server(
                 overdue=overdue,
                 due_after=now if due_within_hours is not None else None,
                 due_before=now + timedelta(hours=due_within_hours) if due_within_hours is not None else None,
-            )
-            hidden_ended = summarize_hidden_ended_tasks(
-                result.tasks,
-                result.courses,
-                now,
-                active_courses_only=not all_courses,
             )
             return {
                 "fetched_at": now.isoformat(timespec="seconds"),
@@ -596,6 +591,7 @@ def create_mcp_server(
     ) -> dict[str, Any]:
         """Read the background StatusMonitor snapshot metadata and recent change events if enabled.
 
+        events holds the latest event_limit (at most 200) events, oldest first.
         When include_tasks=true, set all_courses=true to also return tasks from courses whose end_at has passed.
         """
         def _run() -> dict[str, Any]:
@@ -604,7 +600,7 @@ def create_mcp_server(
                 return {"enabled": False, "message": "StatusMonitor is not active in this process."}
             latest_scan = active.latest_scan()
             snapshot = active.snapshot()
-            events, next_cursor = active.store.list_events(None, max(1, min(event_limit, 200)))
+            events, next_cursor = active.store.recent_events(max(1, min(event_limit, 200)))
             now = active.now()
             payload: dict[str, Any] = {
                 "enabled": True,
@@ -617,7 +613,7 @@ def create_mcp_server(
                 "next_cursor": next_cursor,
             }
             if include_tasks and snapshot is not None:
-                selected = filter_tasks(
+                selected, hidden_ended = filter_tasks_with_hidden(
                     snapshot.tasks.values(),
                     snapshot.courses,
                     now,
@@ -625,12 +621,7 @@ def create_mcp_server(
                 )
                 payload["all_courses"] = all_courses
                 payload["tasks"] = [task_to_api(task, now) for task in selected]
-                payload["hidden_ended_tasks"] = summarize_hidden_ended_tasks(
-                    snapshot.tasks.values(),
-                    snapshot.courses,
-                    now,
-                    active_courses_only=not all_courses,
-                )
+                payload["hidden_ended_tasks"] = hidden_ended
             return payload
 
         return await anyio.to_thread.run_sync(_run)

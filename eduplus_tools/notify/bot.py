@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Protocol
 
-from ..core.times import CHINA_TZ, parse_iso
+from ..core.times import CHINA_TZ, LATE_SUBMISSION_WINDOW, parse_iso
 from .clients import CursorExpiredError, StatusApiError, TelegramError
 from .messages import format_event, format_reminder, format_status, format_todo
 
@@ -207,15 +207,16 @@ class NotifierBot:
         self._send(reply)
 
     def _todo_tasks(self, now: datetime) -> list[dict[str, Any]]:
-        """Include active-course todos plus upcoming tasks in courses whose end_at expired early."""
+        """Active-course todos, plus tasks of ended courses that are upcoming or can still be handed in late."""
         active_items = self.status.tasks(state="not_submitted")["items"]
-        ended_upcoming = self.status.tasks(
+        recent_items = self.status.tasks(
             state="not_submitted",
-            due_after=now.isoformat(timespec="seconds"),
+            due_after=(now - LATE_SUBMISSION_WINDOW).isoformat(timespec="seconds"),
             active_courses_only=False,
         )["items"]
+        open_items = [item for item in recent_items if not item["overdue"] or item.get("late_submission_allowed")]
         merged: dict[str, dict[str, Any]] = {}
-        for item in (*active_items, *ended_upcoming):
+        for item in (*active_items, *open_items):
             merged.setdefault(item["id"], item)
         far_future = datetime.max.replace(tzinfo=CHINA_TZ)
         return sorted(merged.values(), key=lambda item: (parse_iso(item.get("due_at")) or far_future, item["id"]))

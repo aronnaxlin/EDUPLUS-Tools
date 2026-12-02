@@ -172,16 +172,6 @@ class StatusMonitor:
             if session_was_valid is False:
                 events.append(EventDraft(type="session.restored", task=None))
             tasks = merge_tasks(previous, result, seen_at=scan["started_at"])
-            scan_now = parse_iso(scan["started_at"]) or self._clock()
-            previous_at = (parse_iso(previous.scanned_at) if previous else None) or scan_now
-            events.extend(
-                diff_courses(
-                    previous.courses if previous else None,
-                    result.courses,
-                    previous_at=previous_at,
-                    current_at=scan_now,
-                )
-            )
             events.extend(diff_tasks(previous.tasks if previous else None, tasks))
             failures = result.failures
             snapshot = Snapshot(scanned_at="", courses=result.courses, tasks=tasks, failures=failures)
@@ -191,9 +181,20 @@ class StatusMonitor:
                 failures=[asdict(failure) for failure in failures],
             )
 
-        scan.update(finished_at=self._iso_now(), event_count=len(events))
+        finished_at = self._iso_now()
         if snapshot is not None:
-            snapshot.scanned_at = scan["finished_at"]
+            snapshot.scanned_at = finished_at
+            if previous is not None:
+                # Judge each snapshot at its own scanned_at, so an end_at passing mid-scan is not missed.
+                events.extend(
+                    diff_courses(
+                        previous.courses,
+                        snapshot.courses,
+                        previous_at=parse_iso(previous.scanned_at),
+                        current_at=parse_iso(finished_at),
+                    )
+                )
+        scan.update(finished_at=finished_at, event_count=len(events))
         with self._lock:
             self._store.commit_scan(scan, events, snapshot=snapshot, session_valid=session_valid)
             if snapshot is not None:

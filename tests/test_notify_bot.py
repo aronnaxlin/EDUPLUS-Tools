@@ -165,8 +165,10 @@ def test_reminders_and_todo_include_upcoming_tasks_of_ended_courses(tmp_path) ->
     status.task_items = [
         api_task("homework:ended_upcoming", title="早结课未到期作业", due_at="2026-10-15T20:00:00+08:00"),
         api_task("homework:ended_ancient", title="前年已过期作业", due_at="2025-10-01T23:59:59+08:00", overdue=True),
+        api_task("homework:ended_late_ok", title="早结课可补交作业", due_at="2026-10-14T23:59:59+08:00", overdue=True),
+        {**api_task("homework:ended_late_closed", title="早结课不可补交作业", due_at="2026-10-14T23:59:59+08:00", overdue=True), "late_submission_allowed": False},
     ]
-    status.ended_task_ids = {"homework:ended_upcoming", "homework:ended_ancient"}
+    status.ended_task_ids = {item["id"] for item in status.task_items}
     bot = make_bot(tmp_path, status, telegram)
 
     bot.send_reminders()
@@ -178,4 +180,6 @@ def test_reminders_and_todo_include_upcoming_tasks_of_ended_courses(tmp_path) ->
     bot.poll_commands(timeout=1)
     todo_text = telegram.texts()[-1]
     assert "早结课未到期作业" in todo_text
+    assert "早结课可补交作业" in todo_text
+    assert "早结课不可补交作业" not in todo_text
     assert "前年已过期作业" not in todo_text

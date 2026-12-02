@@ -56,16 +56,13 @@ def diff_tasks(previous: dict[str, Task] | None, current: dict[str, Task]) -> li
 
 
 def diff_courses(
-    previous: Iterable[Course] | None,
+    previous: Iterable[Course],
     current: Iterable[Course],
     *,
     previous_at: datetime,
     current_at: datetime,
 ) -> list[EventDraft]:
     """Compare course lists across scans to record additions, removals, end_at edits, and active flips."""
-    if previous is None:
-        return []
-
     prev_by_id = {course.id: course for course in previous}
     curr_list = list(current)
     curr_by_id = {course.id: course for course in curr_list}

@@ -50,7 +50,7 @@ def course(course_id: str = "c1", end: str = "2027-01-31T23:59:59") -> Course:
     return Course(id=course_id, name=f"课程{course_id}", term="2026-2027第一学期", start_at="2026-09-01T00:00:00+08:00", end_at=f"{end}+08:00")
 
 
-def task(task_id: str = "homework:pub1", *, course_id: str = "c1", state: str = "not_submitted", due_at: str | None = "2026-10-20T23:59:59+08:00") -> Task:
+def task(task_id: str = "homework:pub1", *, course_id: str = "c1", state: str = "not_submitted", due_at: str | None = "2026-10-20T23:59:59+08:00", late: bool | None = None) -> Task:
     task_type = task_id.split(":", 1)[0]
     return Task(
         id=task_id,
@@ -61,6 +61,7 @@ def task(task_id: str = "homework:pub1", *, course_id: str = "c1", state: str = 
         state=state,  # type: ignore[arg-type]
         url=f"{BASE_URL}/course/course/{course_id}/HomeworkPage?userRole=",
         due_at=due_at,
+        late_submission_allowed=late,
     )
 
 
