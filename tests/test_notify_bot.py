@@ -158,3 +158,24 @@ def test_other_chats_are_refused(tmp_path) -> None:
     telegram.updates = [message("/todo", chat_id="2002")]
     bot.poll_commands(timeout=1)
     assert telegram.sent == [("2002", "这个 bot 只服务指定的聊天。你的 chat id 是 2002。")]
+
+
+def test_reminders_and_todo_include_upcoming_tasks_of_ended_courses(tmp_path) -> None:
+    status, telegram = FakeStatus(), FakeTelegram()
+    status.task_items = [
+        api_task("homework:ended_upcoming", title="早结课未到期作业", due_at="2026-10-15T20:00:00+08:00"),
+        api_task("homework:ended_ancient", title="前年已过期作业", due_at="2025-10-01T23:59:59+08:00", overdue=True),
+    ]
+    status.ended_task_ids = {"homework:ended_upcoming", "homework:ended_ancient"}
+    bot = make_bot(tmp_path, status, telegram)
+
+    bot.send_reminders()
+    assert len(telegram.sent) == 1
+    assert "早结课未到期作业" in telegram.texts()[0]
+    assert status.task_queries[-1]["active_courses_only"] is False
+
+    telegram.updates = [message("/todo", update_id=1)]
+    bot.poll_commands(timeout=1)
+    todo_text = telegram.texts()[-1]
+    assert "早结课未到期作业" in todo_text
+    assert "前年已过期作业" not in todo_text

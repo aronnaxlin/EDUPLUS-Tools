@@ -17,6 +17,7 @@ from ..features.status import (
     course_to_api,
     filter_tasks,
     parse_iso,
+    summarize_hidden_ended_tasks,
     task_to_api,
 )
 from ..monitor.service import StatusMonitor
@@ -30,6 +31,10 @@ EVENT_TYPES = (
     "task.withdrawn",
     "task.due_changed",
     "task.removed",
+    "course.added",
+    "course.removed",
+    "course.end_changed",
+    "course.active_changed",
     "session.expired",
     "session.restored",
 )
@@ -178,7 +183,12 @@ class StatusApi:
         snapshot = self._require_snapshot()
         now = self._monitor.now()
         courses = [course for course in snapshot.courses if not active_only or course_is_active(course, now)]
-        return {"items": [course_to_api(course, now) for course in courses], "scanned_at": snapshot.scanned_at}
+        hidden_ended_count = len(snapshot.courses) - len(courses) if active_only else 0
+        return {
+            "items": [course_to_api(course, now) for course in courses],
+            "scanned_at": snapshot.scanned_at,
+            "hidden_ended_count": hidden_ended_count,
+        }
 
     def _tasks(self, query: Query) -> dict[str, Any]:
         types = query.enum_list("type", TASK_TYPES)
@@ -206,6 +216,12 @@ class StatusApi:
         return {
             "items": [task_to_api(task, now) for task in selected],
             "scanned_at": snapshot.scanned_at,
+            "hidden_ended_tasks": summarize_hidden_ended_tasks(
+                snapshot.tasks.values(),
+                snapshot.courses,
+                now,
+                active_courses_only=bool(active_only),
+            ),
             "partial_failures": [asdict(failure) for failure in snapshot.failures],
         }
 

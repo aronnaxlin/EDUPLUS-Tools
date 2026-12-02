@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from datetime import timedelta
+
 import pytest
 
 from eduplus_tools.features.status import ScanFailure, SessionExpiredError
@@ -8,7 +10,7 @@ from eduplus_tools.monitor.diff import diff_tasks
 from eduplus_tools.monitor.service import EduplusUpstream, StatusMonitor
 from eduplus_tools.monitor.store import CursorExpiredError, StatusStore
 
-from status_fixtures import FakeClock, FakeUpstream, task
+from status_fixtures import FakeClock, FakeUpstream, course, task
 
 
 def event_types(monitor: StatusMonitor) -> list[str]:
@@ -160,3 +162,37 @@ def test_events_cursor_paging_and_expiry(monkeypatch) -> None:
     monitor.scan_now()
     with pytest.raises(CursorExpiredError):
         store.list_events(1, 10)
+
+
+def test_monitor_records_course_lifecycle_and_end_at_changes() -> None:
+    clock = FakeClock("2026-11-28T23:50:00")
+    upstream = FakeUpstream(courses=[course("c1", end="2026-11-28T23:59:59")], tasks=[task("homework:a")])
+    monitor = make_monitor(upstream, clock)
+    monitor.scan_now()
+    assert event_types(monitor) == []
+
+    # Crossing end_at marks the course inactive without emitting task.removed.
+    clock.value = clock.value + timedelta(minutes=20)  # 2026-11-29 00:10
+    monitor.scan_now()
+    events, _ = monitor.store.list_events(None, 200)
+    assert [item["type"] for item in events] == ["course.active_changed"]
+    assert events[0]["changes"]["active"] == {"from": True, "to": False}
+
+    # Extending end_at records both end_changed and active_changed back to True.
+    upstream.courses = [course("c1", end="2027-03-01T23:59:59"), course("c2")]
+    clock.value = clock.value + timedelta(days=3)
+    monitor.scan_now()
+    events, _ = monitor.store.list_events(None, 200)
+    assert [item["type"] for item in events[1:]] == ["course.end_changed", "course.active_changed", "course.added"]
+    assert events[1]["changes"]["end_at"] == {
+        "from": "2026-11-28T23:59:59+08:00",
+        "to": "2027-03-01T23:59:59+08:00",
+    }
+    assert events[2]["changes"]["active"] == {"from": False, "to": True}
+
+    # Removing a course records course.removed.
+    upstream.courses = [course("c1", end="2027-03-01T23:59:59")]
+    monitor.scan_now()
+    events, _ = monitor.store.list_events(None, 200)
+    assert events[-1]["type"] == "course.removed"
+    assert events[-1]["changes"]["course_id"] == {"from": "c2", "to": None}

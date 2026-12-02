@@ -10,6 +10,7 @@ from datetime import datetime
 from typing import Any, Protocol
 
 from ..core.client import EduplusClient
+from ..core.times import parse_iso
 from ..features.status import (
     CHINA_TZ,
     FetchResult,
@@ -20,7 +21,7 @@ from ..features.status import (
     check_session,
     fetch_status,
 )
-from .diff import EventDraft, diff_tasks
+from .diff import EventDraft, diff_courses, diff_tasks
 from .store import Snapshot, StatusStore
 
 
@@ -171,6 +172,16 @@ class StatusMonitor:
             if session_was_valid is False:
                 events.append(EventDraft(type="session.restored", task=None))
             tasks = merge_tasks(previous, result, seen_at=scan["started_at"])
+            scan_now = parse_iso(scan["started_at"]) or self._clock()
+            previous_at = (parse_iso(previous.scanned_at) if previous else None) or scan_now
+            events.extend(
+                diff_courses(
+                    previous.courses if previous else None,
+                    result.courses,
+                    previous_at=previous_at,
+                    current_at=scan_now,
+                )
+            )
             events.extend(diff_tasks(previous.tasks if previous else None, tasks))
             failures = result.failures
             snapshot = Snapshot(scanned_at="", courses=result.courses, tasks=tasks, failures=failures)

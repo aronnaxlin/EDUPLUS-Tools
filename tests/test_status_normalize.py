@@ -8,10 +8,11 @@ from eduplus_tools.features.status import (
     normalize_course,
     normalize_experiment,
     normalize_homework,
+    summarize_hidden_ended_tasks,
     task_to_api,
 )
 
-from status_fixtures import BASE_URL, course, experiment_item, homework_item, ms
+from status_fixtures import BASE_URL, course, experiment_item, homework_item, ms, task
 
 
 def test_ms_to_iso_uses_china_time() -> None:
@@ -62,3 +63,35 @@ def test_task_to_api_overdue_only_when_not_submitted() -> None:
     assert task_to_api(late, now)["overdue"] is True
     assert task_to_api(handed_in, now)["overdue"] is False
     assert task_to_api(late, now)["course"] == {"id": "c1", "name": "课程c1"}
+
+
+def test_summarize_hidden_ended_tasks() -> None:
+    now = datetime(2026, 11, 29, 12, 0, 0, tzinfo=CHINA_TZ)
+    courses = [
+        course("active", end="2027-01-31T23:59:59"),
+        course("ended_early", end="2026-11-28T23:59:59"),
+        course("ended_old", end="2025-05-01T23:59:59"),
+    ]
+    tasks = [
+        task("homework:a1", course_id="active", due_at="2026-11-30T23:59:59+08:00"),
+        task("homework:e_upcoming", course_id="ended_early", due_at="2026-11-30T23:59:59+08:00"),
+        task("homework:e_done", course_id="ended_early", state="submitted", due_at="2026-11-30T23:59:59+08:00"),
+        task("homework:old_late", course_id="ended_old", due_at="2025-04-20T23:59:59+08:00"),
+    ]
+    summary = summarize_hidden_ended_tasks(tasks, courses, now)
+    assert summary["ended_course_count"] == 2
+    assert summary["not_submitted_count"] == 2
+    assert summary["upcoming_count"] == 1
+    assert summary["due_after_course_end_count"] == 1
+    assert [c["id"] for c in summary["courses"]] == ["ended_early", "ended_old"]
+    assert summary["courses"][0]["upcoming_count"] == 1
+    assert summary["courses"][0]["due_after_course_end_count"] == 1
+
+    disabled = summarize_hidden_ended_tasks(tasks, courses, now, active_courses_only=False)
+    assert disabled == {
+        "ended_course_count": 0,
+        "not_submitted_count": 0,
+        "upcoming_count": 0,
+        "due_after_course_end_count": 0,
+        "courses": [],
+    }

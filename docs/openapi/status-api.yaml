@@ -384,6 +384,9 @@ components:
           type: string
           format: date-time
           description: 数据来自哪一次扫描。
+        hidden_ended_count:
+          type: integer
+          description: 因 `active=true` 被隐藏的已结课课程数量。
 
     CourseRef:
       type: object
@@ -464,6 +467,41 @@ components:
               submit_task: 0
               homework_id: "60c076aee09d46c89881622052f2d470"
 
+    HiddenEndedCourse:
+      type: object
+      required: [id, name, not_submitted_count, upcoming_count, due_after_course_end_count]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        end_at:
+          type: [string, "null"]
+          format: date-time
+        not_submitted_count:
+          type: integer
+        upcoming_count:
+          type: integer
+        due_after_course_end_count:
+          type: integer
+
+    HiddenEndedTasksSummary:
+      type: object
+      required: [ended_course_count, not_submitted_count, upcoming_count, due_after_course_end_count, courses]
+      properties:
+        ended_course_count:
+          type: integer
+        not_submitted_count:
+          type: integer
+        upcoming_count:
+          type: integer
+        due_after_course_end_count:
+          type: integer
+        courses:
+          type: array
+          items:
+            $ref: "#/components/schemas/HiddenEndedCourse"
+
     TaskList:
       type: object
       required: [items, scanned_at, partial_failures]
@@ -475,6 +513,8 @@ components:
         scanned_at:
           type: string
           format: date-time
+        hidden_ended_tasks:
+          $ref: "#/components/schemas/HiddenEndedTasksSummary"
         partial_failures:
           type: array
           description: 扫描时个别课程抓取失败的记录。失败课程的任务保留上一次成功扫描的结果。
@@ -531,6 +571,10 @@ components:
         - `task.withdrawn`：从 `submitted` 退回 `not_submitted`（网页上的"撤回作业"）。
         - `task.due_changed`：截止时间被修改。
         - `task.removed`：任务从上游消失。
+        - `course.added`：新课程进入课程列表。
+        - `course.removed`：课程从上游课程列表消失。
+        - `course.end_changed`：课程的 `end_at` 被修改。
+        - `course.active_changed`：课程在修状态（基于 `end_at`）发生变化。
         - `session.expired`：扫描时发现 EDUPLUS 登录态失效。
         - `session.restored`：登录态恢复。
       enum:
@@ -540,6 +584,10 @@ components:
         - task.withdrawn
         - task.due_changed
         - task.removed
+        - course.added
+        - course.removed
+        - course.end_changed
+        - course.active_changed
         - session.expired
         - session.restored
 

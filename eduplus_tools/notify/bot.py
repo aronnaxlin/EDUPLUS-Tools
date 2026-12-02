@@ -146,6 +146,7 @@ class NotifierBot:
             state="not_submitted",
             due_after=now.isoformat(timespec="seconds"),
             due_before=horizon.isoformat(timespec="seconds"),
+            active_courses_only=False,
         )
         for task in body["items"]:
             due = parse_iso(task["due_at"])
@@ -194,8 +195,8 @@ class NotifierBot:
         if command in {"/start", "/help"}:
             reply = HELP_TEXT
         elif command == "/todo":
-            body = self.status.tasks(state="not_submitted")
-            reply = format_todo(body["items"], self.clock())
+            now = self.clock()
+            reply = format_todo(self._todo_tasks(now), now)
         elif command == "/status":
             reply = format_status(self.status.session(), self.status.latest_scan(), self.clock())
         elif command == "/scan":
@@ -204,6 +205,20 @@ class NotifierBot:
         else:
             reply = "不认识这个命令。\n" + HELP_TEXT
         self._send(reply)
+
+    def _todo_tasks(self, now: datetime) -> list[dict[str, Any]]:
+        """Include active-course todos plus upcoming tasks in courses whose end_at expired early."""
+        active_items = self.status.tasks(state="not_submitted")["items"]
+        ended_upcoming = self.status.tasks(
+            state="not_submitted",
+            due_after=now.isoformat(timespec="seconds"),
+            active_courses_only=False,
+        )["items"]
+        merged: dict[str, dict[str, Any]] = {}
+        for item in (*active_items, *ended_upcoming):
+            merged.setdefault(item["id"], item)
+        far_future = datetime.max.replace(tzinfo=CHINA_TZ)
+        return sorted(merged.values(), key=lambda item: (parse_iso(item.get("due_at")) or far_future, item["id"]))
 
     def _skip_to_latest_event(self) -> None:
         cursor = None

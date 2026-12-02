@@ -113,4 +113,5 @@ HTTP MCP 默认需要 `Authorization: Bearer <token>`：token 取自 `EDUPLUS_MC
 - 保留 `--json` 命令的退出码与标准错误：`0` 为成功（仍需检查 `partial_failures`），`1` 为上游请求或配置错误，`2` 为登录态失效或参数错误。
 - `state` 含义：`not_submitted`（未提交）、`submitted`（已提交待批改）、`graded`（已批改）；仅当 `overdue=true` 时表示未提交且已过截止时间。
 - 时间均以北京时间（UTC+8）输出；`due_at=null` 表示无截止时间。
+- 若未传 `all_courses=true` / `--all-courses`，必须检查返回中的 `hidden_ended_tasks`（或 `list_courses` 的 `hidden_ended_count`）：只要 `not_submitted_count > 0`（尤其 `upcoming_count > 0` 或 `due_after_course_end_count > 0`），说明有课程因 `end_at` 已过而被过滤，应再用 `all_courses=true` / `--all-courses` 核对，切勿把默认过滤误判成课程从平台消失。
 - 回答状态查询时，建议以清晰表格展示：**课程｜类型｜任务（含链接）｜状态｜截止时间**，并说明筛选范围及任何 `partial_failures`。

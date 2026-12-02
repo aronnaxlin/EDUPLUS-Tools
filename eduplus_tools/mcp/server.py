@@ -40,6 +40,7 @@ from ..features.status import (
     fetch_courses,
     fetch_status,
     filter_tasks,
+    summarize_hidden_ended_tasks,
     task_to_api,
 )
 from ..monitor.service import StatusMonitor
@@ -196,8 +197,11 @@ def create_mcp_server(
             "and inspect downloaded files."
         ),
         instructions=(
-            "Use list_courses first to discover course IDs when the user refers to a course by name. "
-            "Use list_tasks for deadlines and submission status, list_courseware / download_courseware for slides and other courseware files, "
+            "Use list_courses first to discover course IDs when the user refers to a course by name "
+            "(pass all_courses=true if a course might have an expired end_at). "
+            "Use list_tasks for deadlines and submission status, and always inspect hidden_ended_tasks or pass all_courses=true "
+            "if any course seems missing (a course with an expired end_at can still have active or late-submittable tasks). "
+            "Use list_courseware / download_courseware for slides and other courseware files, "
             "and fetch_homework to export and read homework Markdown directly."
         ),
     )
@@ -303,20 +307,33 @@ def create_mcp_server(
 
     @mcp.tool(annotations=READ_ONLY_TOOL)
     async def list_courses(all_courses: bool = False) -> dict[str, Any]:
-        """List EDUPLUS courses with their course_id, name, term, and active status."""
+        """List EDUPLUS courses with their course_id, name, term, and active status.
+
+        Set all_courses=true to also include courses whose end_at has passed.
+        """
         def _run() -> dict[str, Any]:
             client = _load_client(require_course_id=False)
             now = datetime.now(CHINA_TZ)
+            all_fetched = fetch_courses(client)
             courses = [
                 course
-                for course in fetch_courses(client)
+                for course in all_fetched
                 if all_courses or course_is_active(course, now)
             ]
-            return {
+            hidden_ended_count = 0 if all_courses else len(all_fetched) - len(courses)
+            payload: dict[str, Any] = {
                 "fetched_at": now.isoformat(timespec="seconds"),
                 "count": len(courses),
+                "all_courses": all_courses,
+                "hidden_ended_count": hidden_ended_count,
                 "items": [course_to_api(course, now) for course in courses],
             }
+            if hidden_ended_count > 0:
+                payload["note"] = (
+                    f"{hidden_ended_count} course(s) were filtered out because end_at <= now; "
+                    "pass all_courses=true to inspect all courses."
+                )
+            return payload
 
         return await anyio.to_thread.run_sync(_run)
 
@@ -329,7 +346,11 @@ def create_mcp_server(
         due_within_hours: float | None = None,
         all_courses: bool = False,
     ) -> dict[str, Any]:
-        """Query homework and experiment submission status and deadlines across EDUPLUS courses."""
+        """Query homework and experiment submission status and deadlines across EDUPLUS courses.
+
+        Set all_courses=true to include tasks from courses whose end_at has passed. When all_courses=false,
+        check hidden_ended_tasks in the response to verify whether any ended course still has unsubmitted tasks.
+        """
         if task_type is not None and task_type not in TASK_TYPES:
             raise ValueError(f"task_type must be one of {TASK_TYPES}")
         if state is not None and state not in TASK_STATES:
@@ -353,10 +374,18 @@ def create_mcp_server(
                 due_after=now if due_within_hours is not None else None,
                 due_before=now + timedelta(hours=due_within_hours) if due_within_hours is not None else None,
             )
+            hidden_ended = summarize_hidden_ended_tasks(
+                result.tasks,
+                result.courses,
+                now,
+                active_courses_only=not all_courses,
+            )
             return {
                 "fetched_at": now.isoformat(timespec="seconds"),
                 "count": len(selected),
+                "all_courses": all_courses,
                 "items": [task_to_api(task, now) for task in selected],
+                "hidden_ended_tasks": hidden_ended,
                 "partial_failures": [asdict(failure) for failure in result.failures],
             }
 
@@ -560,8 +589,15 @@ def create_mcp_server(
         return await anyio.to_thread.run_sync(_run)
 
     @mcp.tool(annotations=READ_ONLY_TOOL)
-    async def get_status_monitor(include_tasks: bool = False, event_limit: int = 20) -> dict[str, Any]:
-        """Read the background StatusMonitor snapshot metadata and recent change events if enabled."""
+    async def get_status_monitor(
+        include_tasks: bool = False,
+        event_limit: int = 20,
+        all_courses: bool = False,
+    ) -> dict[str, Any]:
+        """Read the background StatusMonitor snapshot metadata and recent change events if enabled.
+
+        When include_tasks=true, set all_courses=true to also return tasks from courses whose end_at has passed.
+        """
         def _run() -> dict[str, Any]:
             active = _active_monitor()
             if active is None:
@@ -581,8 +617,20 @@ def create_mcp_server(
                 "next_cursor": next_cursor,
             }
             if include_tasks and snapshot is not None:
-                selected = filter_tasks(snapshot.tasks.values(), snapshot.courses, now)
+                selected = filter_tasks(
+                    snapshot.tasks.values(),
+                    snapshot.courses,
+                    now,
+                    active_courses_only=not all_courses,
+                )
+                payload["all_courses"] = all_courses
                 payload["tasks"] = [task_to_api(task, now) for task in selected]
+                payload["hidden_ended_tasks"] = summarize_hidden_ended_tasks(
+                    snapshot.tasks.values(),
+                    snapshot.courses,
+                    now,
+                    active_courses_only=not all_courses,
+                )
             return payload
 
         return await anyio.to_thread.run_sync(_run)

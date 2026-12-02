@@ -242,6 +242,72 @@ def course_to_api(course: Course, now: datetime) -> dict[str, Any]:
     }
 
 
+def summarize_hidden_ended_tasks(
+    tasks: Iterable[Task],
+    courses: Iterable[Course],
+    now: datetime,
+    *,
+    active_courses_only: bool = True,
+) -> dict[str, Any]:
+    """Summarize unsubmitted tasks excluded solely because their course's end_at has passed."""
+    if not active_courses_only:
+        return {
+            "ended_course_count": 0,
+            "not_submitted_count": 0,
+            "upcoming_count": 0,
+            "due_after_course_end_count": 0,
+            "courses": [],
+        }
+    course_list = list(courses)
+    ended_courses = {course.id: course for course in course_list if not course_is_active(course, now)}
+    per_course: dict[str, dict[str, Any]] = {}
+    upcoming_count = 0
+    due_after_course_end_count = 0
+    not_submitted_count = 0
+
+    for task in tasks:
+        course = ended_courses.get(task.course_id)
+        if course is None or task.state != "not_submitted":
+            continue
+        not_submitted_count += 1
+        due_at = parse_iso(task.due_at)
+        course_end = parse_iso(course.end_at)
+        is_upcoming = due_at is not None and due_at > now
+        is_after_end = due_at is not None and course_end is not None and due_at > course_end
+        if is_upcoming:
+            upcoming_count += 1
+        if is_after_end:
+            due_after_course_end_count += 1
+        entry = per_course.setdefault(
+            course.id,
+            {
+                "id": course.id,
+                "name": course.name,
+                "end_at": course.end_at,
+                "not_submitted_count": 0,
+                "upcoming_count": 0,
+                "due_after_course_end_count": 0,
+            },
+        )
+        entry["not_submitted_count"] += 1
+        if is_upcoming:
+            entry["upcoming_count"] += 1
+        if is_after_end:
+            entry["due_after_course_end_count"] += 1
+
+    affected_courses = sorted(
+        per_course.values(),
+        key=lambda item: (-item["upcoming_count"], -item["due_after_course_end_count"], -item["not_submitted_count"], item["id"]),
+    )
+    return {
+        "ended_course_count": len(ended_courses),
+        "not_submitted_count": not_submitted_count,
+        "upcoming_count": upcoming_count,
+        "due_after_course_end_count": due_after_course_end_count,
+        "courses": affected_courses,
+    }
+
+
 def task_to_api(task: Task, now: datetime) -> dict[str, Any]:
     return {
         "id": task.id,
