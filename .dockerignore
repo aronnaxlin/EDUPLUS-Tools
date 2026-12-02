@@ -18,3 +18,4 @@ config.json
 .env
 docker-compose.override.yml
 HANDOFF.md
+tools/

@@ -348,18 +348,42 @@ def task_to_api(task: Task, now: datetime) -> dict[str, Any]:
     }
 
 
+def _decode_http_error_json(path: str, exc: urllib.error.HTTPError) -> dict[str, Any]:
+    # EDUPLUS answers 401/403 with a JSON body that carries an integer business
+    # code (e.g. 4010000). Return that envelope so `check_session` and `unwrap`
+    # can distinguish session expiry from generic upstream errors.
+    try:
+        data = json.loads(exc.read().decode("utf-8"))
+    except (OSError, ValueError):
+        data = None
+    if isinstance(data, dict) and isinstance(data.get("code"), int) and data.get("code") != UPSTREAM_OK:
+        return data
+    raise UpstreamError(f"{path} 返回 HTTP {exc.code}") from exc
+
+
 def request_json(client: EduplusClient, path: str) -> dict[str, Any]:
     try:
         return client.api_json(path)
     except urllib.error.HTTPError as exc:
-        # EDUPLUS answers 401 with a JSON body that carries the business code.
-        try:
-            data = json.loads(exc.read().decode("utf-8"))
-        except (OSError, ValueError):
-            data = None
-        if isinstance(data, dict):
-            return data
-        raise UpstreamError(f"{path} 返回 HTTP {exc.code}") from exc
+        return _decode_http_error_json(path, exc)
+    except (urllib.error.URLError, TimeoutError, RuntimeError) as exc:
+        raise UpstreamError(f"{path} 请求失败：{exc}") from exc
+
+
+def request_send(
+    client: EduplusClient,
+    *,
+    method: str,
+    path: str,
+    params: dict[str, Any] | None = None,
+    payload: Any = None,
+    referer: str | None = None,
+) -> dict[str, Any]:
+    """真正发出写请求（send=True 已由调用方决定）。"""
+    try:
+        return client.api_send(path, method=method, params=params, payload=payload, send=True, referer=referer)
+    except urllib.error.HTTPError as exc:
+        return _decode_http_error_json(path, exc)
     except (urllib.error.URLError, TimeoutError, RuntimeError) as exc:
         raise UpstreamError(f"{path} 请求失败：{exc}") from exc
 

@@ -38,6 +38,48 @@ class EduplusClient:
             raise RuntimeError(f"Unexpected JSON response from {url}: {type(data).__name__}")
         return data
 
+    def api_send(
+        self,
+        path: str,
+        *,
+        method: str = "POST",
+        params: dict[str, Any] | None = None,
+        payload: Any = None,
+        send: bool = False,
+        referer: str | None = None,
+    ) -> dict[str, Any]:
+        """POST/PUT/PATCH/DELETE 请求；默认 dry-run，send=True 才真正联网。
+
+        EDUPLUS 前端的写请求有两种形态：参数拼在 query 上（如交卷
+        hwAnswerSheets?homeworkPublishId=...），或 JSON body（如保存答案
+        hwAnswers/answer）。params 对应前者，payload 对应后者。
+        """
+        http_method = method.upper()
+        url = self.base_url + path
+        if params:
+            filtered = {k: v for k, v in params.items() if v is not None}
+            if filtered:
+                separator = "&" if "?" in url else "?"
+                url += separator + urllib.parse.urlencode(filtered)
+        if not send:
+            return {"dry_run": True, "method": http_method, "url": url, "payload": payload}
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
+        headers = self.headers(referer=referer, accept_json=True)
+        if data is not None:
+            headers["Content-Type"] = "application/json"
+        if self.verbose:
+            self.log(f"{http_method} {url}")
+        request = urllib.request.Request(url, data=data, headers=headers, method=http_method)
+        with urllib.request.urlopen(request, timeout=self.timeout) as response:
+            body = response.read()
+        try:
+            result = json.loads(body.decode("utf-8"))
+        except json.JSONDecodeError as exc:
+            raise RuntimeError(f"Non-JSON response from {url}: {body[:200]!r}") from exc
+        if not isinstance(result, dict):
+            raise RuntimeError(f"Unexpected JSON response from {url}: {type(result).__name__}")
+        return result
+
     def download_bytes(self, url: str, referer: str | None = None) -> bytes:
         if self.verbose:
             self.log(f"DOWNLOAD {url}")
